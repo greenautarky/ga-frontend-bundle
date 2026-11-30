@@ -62,3 +62,20 @@ def test_the_label_rule_is_the_maintenance_cards():
               "REN-GIR-00000100"):
         e = f"gaLabel({json.dumps(t)})"
         assert run_js(CARD, f"JSON.stringify({e})") == run_js(MAINT, f"JSON.stringify({e})"), t
+
+
+THERMOSTAT = PKG / "first_party" / "ga-thermostat-card" / "ga-thermostat-card.js"
+
+
+@pytest.mark.parametrize("script", [CARD, MAINT, THERMOSTAT], ids=["master", "maintenance", "thermostat"])
+@pytest.mark.parametrize("label,short", [
+    ("TRV-SON-00000012", "TRV-SON-12"),          # existing prefixes keep working
+    ("THD-SON-00000327", "THD-SON-327"),
+    ("TV2-SON-00000001", "TV2-SON-1"),           # digit in the type part (2026-11-30)
+    ("TH2-SON-00000001", "TH2-SON-1"),
+    ("TV2-S0N-00000001", None),                  # vendor part stays letters
+    ("TV2-SON-", None),
+])
+def test_a_digit_in_the_type_part_is_a_ga_label(script, label, short):
+    got = json.loads(run_js(script, f"JSON.stringify(gaLabel({json.dumps(label)}))"))
+    assert got == short
