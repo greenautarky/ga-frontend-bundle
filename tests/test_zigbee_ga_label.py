@@ -67,7 +67,8 @@ def test_the_label_rule_is_the_maintenance_cards():
 THERMOSTAT = PKG / "first_party" / "ga-thermostat-card" / "ga-thermostat-card.js"
 
 
-@pytest.mark.parametrize("script", [CARD, MAINT, THERMOSTAT], ids=["master", "maintenance", "thermostat"])
+@pytest.mark.parametrize("script", [CARD, MAINT, THERMOSTAT],
+                         ids=["master", "maintenance", "thermostat"])
 @pytest.mark.parametrize("label,short", [
     ("TRV-SON-00000012", "TRV-SON-12"),          # existing prefixes keep working
     ("THD-SON-00000327", "THD-SON-327"),
