@@ -64,7 +64,7 @@ function batteryLevel(pct) {
  * else. Same function as in ga-maintenance-card.js; a test compares the two.
  */
 function gaLabel(text) {
-  const m = /^([A-Z]{2,4})-([A-Z]{2,4})-0*(\d+)$/.exec(String(text || "").trim());
+  const m = /^([A-Z0-9]{2,4})-([A-Z]{2,4})-0*(\d+)$/.exec(String(text || "").trim());
   return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
 
