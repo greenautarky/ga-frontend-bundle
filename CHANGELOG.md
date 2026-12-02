@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.26.0 — 2026-12-02
+
+- Eigenes WLAN in the master card (Odoo #2227; ships only after the uplink failover proof #2228). Before: a resident could not add their own Wi-Fi. After: a "Eigenes WLAN" block with the privacy notice the server serves (name and password stay on the device), name + password fields (password masked, cleared from the page before the request leaves, never shown), a notice checkbox, save and remove. The device answer is told in plain words; a wrong password and a Wi-Fi without internet both say the previous connection stays. Needs greenautarky_site with `/api/greenautarky_site/wifi`; without it the block says it is unavailable. Tests: `test_master_card_wifi.py` (browser proof on the requests and on what stays in the page).
+
 ## 1.25.0 — 2026-11-25
 
 - Zigbee list (Odoo #1905): a device with a GA sticker reads "Thermostat (TRV-SON-12)" instead of "Thermostat 1". Only in this list; HA names are unchanged. When the device has no label file, the list says so. Needs the greenautarky_site version that sends `label`; against an older one the list looks as before.
