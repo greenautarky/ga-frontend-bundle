@@ -11,6 +11,10 @@
  *     its room, battery and LQI (Odoo #2144), and a software-version tile
  *     (Odoo #2145). Both are rendered from greenautarky_site endpoints that read
  *     the live state on every request; nothing here keeps a list or a cache.
+ *   - the resident's own Wi-Fi (Odoo #2227): add, replace or remove it, with the
+ *     privacy notice the server serves (name and password stay on the device).
+ *     The password is typed into a password field, sent once, and cleared from
+ *     the page at once; the card never shows it and never puts it in a message.
  *   - Danger zone (KB #169): remove all sub-users. The full site reset is
  *     withdrawn from the card since 1.23.6 (it wiped rooms and heating config
  *     and one of its options left Core + z2m stopped). The card shows a note
@@ -30,6 +34,11 @@ const API_HOUSEHOLD = "greenautarky_site/household";
 // Read-only facts for the Einstellungen page (greenautarky_site >= 2.13.0).
 const API_ZIGBEE = "greenautarky_site/zigbee_devices";
 const API_VERSIONS = "greenautarky_site/versions";
+// The resident's own Wi-Fi (greenautarky_site, Odoo #2227).
+const API_WIFI = "greenautarky_site/wifi";
+// The host needs up to ~60 s to join, probe and (when it fails) roll back.
+const WIFI_POLL_MS = 3000;
+const WIFI_POLL_MAX = 60;
 
 // What counts as weak. zigbee2mqtt reports LQI as 0-255; a device below LQI_WEAK
 // drops frames. A battery at or below BATTERY_LOW needs new cells soon.
@@ -155,6 +164,48 @@ function renderVersions(v) {
   );
 }
 
+/**
+ * UI-side check of the Wi-Fi form, a convenience that mirrors the server's rule
+ * (the server and the device re-check; this only saves a round trip). Returns a
+ * German message, or "" when the input is fine. It never repeats the input.
+ */
+function utf8Length(s) {
+  let n = 0;
+  for (const ch of String(s || "")) {
+    const c = ch.codePointAt(0);
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+  }
+  return n;
+}
+
+function wifiProblem(ssid, psk) {
+  const bytes = utf8Length(ssid);
+  if (!ssid) return "Bitte den Namen des WLANs eingeben.";
+  if (bytes > 32) return "Der WLAN-Name ist zu lang (höchstens 32 Bytes).";
+  if (/[\u0000-\u001f\u007f]/.test(ssid)) return "Der WLAN-Name enthält ein Steuerzeichen.";
+  if (!psk) return "Bitte das Passwort eingeben.";
+  if (/^[0-9a-fA-F]{64}$/.test(psk)) return "";
+  if (!/^[\u0020-\u007e]+$/.test(psk)) return "Das Passwort darf nur einfache Zeichen (ohne Umlaute) enthalten.";
+  if (psk.length < 8 || psk.length > 63) return "Das Passwort muss 8 bis 63 Zeichen lang sein.";
+  if (psk[0] === " " || psk[psk.length - 1] === " ") return "Das Passwort darf nicht mit einem Leerzeichen beginnen oder enden.";
+  return "";
+}
+
+/** What the host answered, in the resident's words. Unknown state: a neutral line. */
+function wifiResultText(state) {
+  return {
+    connected: ["ok", "Verbunden. Ihr Gerät nutzt jetzt Ihr WLAN."],
+    join_failed: ["err", "Die Verbindung ist fehlgeschlagen, vermutlich ist das Passwort falsch. Ihr Gerät nutzt weiter die bisherige Verbindung."],
+    no_internet: ["err", "Das WLAN ist verbunden, hat aber gerade kein Internet. Ihr Gerät nutzt weiter die bisherige Verbindung und versucht es später erneut."],
+    not_found: ["err", "Das WLAN wurde nicht gefunden. Bitte den Namen prüfen und das Gerät in Reichweite bringen."],
+    forgotten: ["ok", "Das WLAN wurde entfernt."],
+    refused_last_uplink: ["err", "Entfernen nicht möglich: Das WLAN ist gerade die einzige Verbindung des Geräts."],
+    invalid: ["err", "Die Angaben wurden vom Gerät nicht angenommen."],
+    error: ["err", "Das Gerät konnte das WLAN nicht einrichten."],
+    host_unavailable: ["err", "Das Gerät hat die Anfrage nicht angenommen. Bitte später erneut versuchen."],
+  }[state] || ["err", "Unbekannte Antwort des Geräts."];
+}
+
 class GaMasterCard extends HTMLElement {
   setConfig(config) {
     this._config = config || {};
@@ -215,6 +266,9 @@ class GaMasterCard extends HTMLElement {
 
           <h4>Software</h4>
           <div class="sw">Lade…</div>
+
+          <h4>Eigenes WLAN</h4>
+          <div class="wifi">Lade…</div>
 
           <h4 class="danger-h">Gefahrenbereich</h4>
           <div class="danger-zone">
@@ -317,6 +371,10 @@ class GaMasterCard extends HTMLElement {
         ga-master-card .dlg-msg { font-size:.85em; min-height:1.2em; }
         ga-master-card .dlg-msg.err { color: var(--error-color,#c0392b); }
         ga-master-card .dlg-msg.ok { color: var(--success-color,#1d7a3a); }
+        ga-master-card .wifi .wifi-msg { margin:8px 0; font-size:.9em; }
+        ga-master-card .wifi .wifi-msg.err { color: var(--error-color,#c0392b); }
+        ga-master-card .wifi .wifi-msg.ok { color: var(--success-color,#1d7a3a); }
+        ga-master-card .wifi .dlg-label { margin-top:8px; }
         ga-master-card .dlg-actions { display:flex; gap:8px; justify-content:flex-end; margin-top:4px; }
       </style>`;
     this._root = this;
@@ -351,6 +409,7 @@ class GaMasterCard extends HTMLElement {
 
   async _load() {
     this._loadFacts();
+    this._loadWifi();
     try {
       const data = await this._api("GET", API + "/list");
       this._state = data;
@@ -544,6 +603,118 @@ class GaMasterCard extends HTMLElement {
       btn.disabled = false;
       this._dlgMsg(".hh-msg", "err", this._errText(e));
     }
+  }
+
+  // ---- the resident's own Wi-Fi (Odoo #2227) --------------------------------
+  // The password lives in the input until the click, goes out in ONE request and
+  // is cleared from the page before the answer arrives. Nothing below writes it
+  // into text, a title, a message or an attribute.
+  async _loadWifi() {
+    const box = this._root.querySelector(".wifi");
+    try {
+      this._wifi = await this._api("GET", API_WIFI);
+    } catch (e) {
+      // Not for this user, or a device that predates the feature: no form, no error banner.
+      box.innerHTML = `<div class="muted">Eigenes WLAN ist auf diesem Gerät nicht verfügbar.</div>`;
+      return;
+    }
+    this._renderWifi();
+  }
+
+  _renderWifi(note) {
+    const box = this._root.querySelector(".wifi");
+    const w = this._wifi || {};
+    const text = (w.notice && w.notice.text && w.notice.text.de) || "";
+    const have = w.configured
+      ? `Gespeichert: <b class="wifi-ssid">${esc(w.ssid || "")}</b>`
+      : "Kein eigenes WLAN gespeichert.";
+    const last = w.result && !note ? wifiResultText(w.result.state) : null;
+    const msg = note || (last ? { kind: last[0], text: last[1] } : null);
+    box.innerHTML = `
+      <div class="muted wifi-notice">${esc(text)}</div>
+      <div class="wifi-have">${have}</div>
+      ${msg ? `<div class="wifi-msg ${esc(msg.kind)}">${esc(msg.text)}</div>` : ""}
+      <label class="dlg-label"><span>Name des WLANs</span>
+        <input class="wifi-ssid-in" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" /></label>
+      <label class="dlg-label"><span>Passwort</span>
+        <input class="wifi-psk-in" type="password" autocomplete="new-password" spellcheck="false" maxlength="64" /></label>
+      <label class="dlg-check"><input class="wifi-ack" type="checkbox" />
+        <span>Ich habe den Hinweis gelesen.</span></label>
+      <div class="dlg-actions">
+        ${w.configured ? '<button class="btn wifi-forget">WLAN entfernen</button>' : ""}
+        <button class="btn primary wifi-save">WLAN speichern</button>
+      </div>`;
+    box.querySelector(".wifi-save").addEventListener("click", () => this._saveWifi());
+    const f = box.querySelector(".wifi-forget");
+    if (f) f.addEventListener("click", () => this._forgetWifi());
+  }
+
+  _wifiBusy(on, text) {
+    const box = this._root.querySelector(".wifi");
+    box.querySelectorAll("button, input").forEach((el) => { el.disabled = on; });
+    let n = box.querySelector(".wifi-busy");
+    if (!n) {
+      n = document.createElement("div");
+      n.className = "wifi-busy muted";
+      box.insertBefore(n, box.firstChild);
+    }
+    n.textContent = on ? text : "";
+  }
+
+  async _saveWifi() {
+    const box = this._root.querySelector(".wifi");
+    const ssid = box.querySelector(".wifi-ssid-in").value;
+    const psk = box.querySelector(".wifi-psk-in").value;
+    const bad = wifiProblem(ssid, psk);
+    if (bad) return this._renderWifi({ kind: "err", text: bad });
+    if (!box.querySelector(".wifi-ack").checked)
+      return this._renderWifi({ kind: "err", text: "Bitte bestätigen Sie, dass Sie den Hinweis gelesen haben." });
+    const version = this._wifi && this._wifi.notice && this._wifi.notice.version;
+    // Out of the page before the request leaves: whatever happens next, the
+    // password is no longer in the DOM.
+    box.querySelector(".wifi-psk-in").value = "";
+    this._wifiBusy(true, "Wird verbunden … das kann bis zu einer Minute dauern; die Verbindung kann kurz unterbrochen sein.");
+    let id;
+    try {
+      const r = await this._api("POST", API_WIFI, { ssid, psk, notice_version: version, accepted: true });
+      id = r.id;
+    } catch (e) {
+      this._wifiBusy(false);
+      const code = e && e.body && e.body.code;
+      return this._renderWifi({ kind: "err", text: code ? "Die Angaben wurden nicht angenommen." : this._errText(e) });
+    }
+    await this._pollWifi(id);
+  }
+
+  async _forgetWifi() {
+    this._wifiBusy(true, "WLAN wird entfernt …");
+    let id;
+    try {
+      id = (await this._api("DELETE", API_WIFI)).id;
+    } catch (e) {
+      this._wifiBusy(false);
+      return this._renderWifi({ kind: "err", text: this._errText(e) });
+    }
+    await this._pollWifi(id);
+  }
+
+  // The device may drop the connection for a moment while it switches: a failed
+  // poll is not an answer, it is waited out.
+  async _pollWifi(id) {
+    for (let i = 0; i < WIFI_POLL_MAX; i++) {
+      await new Promise((r) => setTimeout(r, WIFI_POLL_MS));
+      try {
+        const d = await this._api("GET", API_WIFI);
+        if ((d.result && d.result.id === id) || d.host_unavailable) {
+          this._wifi = d;
+          const state = d.host_unavailable ? "host_unavailable" : d.result.state;
+          const [kind, text] = wifiResultText(state);
+          return this._renderWifi({ kind, text });
+        }
+      } catch (e) { /* switching: keep waiting */ }
+    }
+    this._wifiBusy(false);
+    this._renderWifi({ kind: "err", text: "Keine Antwort vom Gerät. Bitte die Seite neu laden." });
   }
 
   async _renameArea() {
