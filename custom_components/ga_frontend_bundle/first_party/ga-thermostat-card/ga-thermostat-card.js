@@ -236,7 +236,7 @@ function esc(v) {
  * padded form rendering short here exactly as the maintenance row renders it.
  */
 function gaLabel(text) {
-  const m = /^([A-Z]{2,4})-([A-Z]{2,4})-0*(\d+)$/.exec(String(text || "").trim());
+  const m = /^([A-Z0-9]{2,4})-([A-Z]{2,4})-0*(\d+)$/.exec(String(text || "").trim());
   return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
 
