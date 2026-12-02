@@ -67,7 +67,7 @@ def test_allowed_shows_the_wizards_words_and_version_and_sends_one_withdrawal():
                   "Hinweis: Ethernet ermöglicht den Zugriff über das lokale Netzwerk."):
         assert words in b["text"], f"the wizard's words are missing: {words!r}"
     assert "Version 1" in b["text"]
-    assert "unterbrochen werden" in b["text"], "the warning that switching off may cut the connection"
+    assert "unterbrochen werden" in b["text"], "no warning that switching off may cut the link"
     assert s["posts"] == [{"enable_ethernet": False}]
     assert s["after"]["checked"] is False
     assert s["errors"] == []
