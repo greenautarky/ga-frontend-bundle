@@ -26,6 +26,21 @@ from test_rendered_output import run_js
 CARD = PKG / "first_party" / "ga-thermostat-card" / "ga-thermostat-card.js"
 STRATEGY = PKG / "first_party" / "ga-home-strategy" / "ga-home-strategy.js"
 
+
+def css_rule(src: str, selector: str) -> str:
+    """The body of the ONE rule for this selector.
+
+    `re.search` would return the FIRST, and in CSS the LAST one wins — so a
+    second rule added later could override everything asserted here while the
+    test went on reading the original and passing. Requiring exactly one makes
+    that a failure instead of a silent pass.
+    """
+    rules = re.findall(re.escape(selector) + r"\s*\{(.*?)\}", src, re.S)
+    assert len(rules) == 1, (
+        f"{len(rules)} rules for `{selector}`; in CSS the last one wins, so "
+        "asserting on one of several proves nothing")
+    return rules[0]
+
 STATE = (
     '{ state: "heat",'
     ' attributes: { current_temperature: 18.4, temperature: 21.5,'
@@ -149,10 +164,8 @@ def test_the_room_name_wears_the_green_chip():
     green has to be green on both, so the chip names the GA green itself and
     leaves `--ga-room` for a theme that wants to override it.
     """
-    src = CARD.read_text(encoding='utf-8')
-    rule = re.search(r'ga-thermostat-card \.hdr \.name \{(.*?)\}', src, re.S)
-    assert rule, 'the room name carries no chip rule'
-    body = rule.group(1)
+    body = css_rule(CARD.read_text(encoding='utf-8'),
+                    'ga-thermostat-card .hdr .name')
     assert 'var(--ga-room, #4A7D59)' in body, 'the chip is not the GA green'
     assert '--primary-color' not in body, 'the chip must not ride the theme accent'
     assert 'font-size: 18px' in body, 'the room name was not enlarged'
@@ -162,8 +175,6 @@ def test_the_header_no_longer_dims_its_children():
     """A parent `opacity` cannot be raised again by a child, so a header that
     dims itself would render the name chip washed out. The dimming went when the
     name became the one thing in the header meant to stand out."""
-    src = CARD.read_text(encoding='utf-8')
-    rule = re.search(r'ga-thermostat-card \.hdr \{(.*?)\}', src, re.S)
-    assert rule, 'no .hdr rule'
-    assert 'opacity' not in rule.group(1), (
+    body = css_rule(CARD.read_text(encoding='utf-8'), 'ga-thermostat-card .hdr')
+    assert 'opacity' not in body, (
         'the header dims its subtree again; the name chip will render washed out')
