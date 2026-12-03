@@ -17,6 +17,7 @@ These run the SHIPPED bytes in a VM (tests/js/eval.mjs).
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from conftest import PKG
@@ -59,7 +60,7 @@ def test_the_card_resolves_the_header_with_nullish_not_falsy():
 @pytest.mark.parametrize("variant", sorted(METHODS))
 def test_default_keeps_the_title(variant):
     html = render(variant, {"entity": "climate.x"})
-    assert '<div class="hdr">Steuerung' in html
+    assert '<div class="hdr"><span class="name">Steuerung</span>' in html
 
 
 @pytest.mark.parametrize("variant", sorted(METHODS))
@@ -75,7 +76,7 @@ def test_empty_header_drops_the_title_but_keeps_the_badge(variant):
 @pytest.mark.parametrize("variant", sorted(METHODS))
 def test_custom_header_replaces_the_title(variant):
     html = render(variant, {"entity": "climate.x", "header": "Thermostat"})
-    assert '<div class="hdr">Thermostat' in html
+    assert '<div class="hdr"><span class="name">Thermostat</span>' in html
     assert "Steuerung" not in html
 
 
@@ -137,3 +138,32 @@ def test_the_notitle_badge_is_not_floated_right():
     src = CARD.read_text(encoding="utf-8")
     assert "ga-thermostat-card .hdr.notitle .act { float: none; }" in src
     assert ".hdr.notitle { text-align: right; }" not in src
+
+
+def test_the_room_name_wears_the_green_chip():
+    """The name is a CHIP, and the chip is GA green — not the theme accent.
+
+    `--primary-color` is the theme's accent, and it is not the same colour on
+    every device: on one prototype device it paints the KI button green, on the
+    device in the 2026-12-01 report it paints it blue. A room name asked to be
+    green has to be green on both, so the chip names the GA green itself and
+    leaves `--ga-room` for a theme that wants to override it.
+    """
+    src = CARD.read_text(encoding='utf-8')
+    rule = re.search(r'ga-thermostat-card \.hdr \.name \{(.*?)\}', src, re.S)
+    assert rule, 'the room name carries no chip rule'
+    body = rule.group(1)
+    assert 'var(--ga-room, #4A7D59)' in body, 'the chip is not the GA green'
+    assert '--primary-color' not in body, 'the chip must not ride the theme accent'
+    assert 'font-size: 18px' in body, 'the room name was not enlarged'
+
+
+def test_the_header_no_longer_dims_its_children():
+    """A parent `opacity` cannot be raised again by a child, so a header that
+    dims itself would render the name chip washed out. The dimming went when the
+    name became the one thing in the header meant to stand out."""
+    src = CARD.read_text(encoding='utf-8')
+    rule = re.search(r'ga-thermostat-card \.hdr \{(.*?)\}', src, re.S)
+    assert rule, 'no .hdr rule'
+    assert 'opacity' not in rule.group(1), (
+        'the header dims its subtree again; the name chip will render washed out')

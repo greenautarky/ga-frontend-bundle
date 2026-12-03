@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.26.0 — 2026-12-03
+
+- Room name chip: the resident-facing room name on `ga-thermostat-card` is a green chip at a fixed 18 px, instead of undecorated text inheriting whatever size its parent set. The chip carries its own colour (`--ga-room` / `--ga-room-text`, falling back to the literal `#4A7D59` / white) rather than `--primary-color`, deliberately: `--primary-color` is Home Assistant's built-in `#009ac7` on every device but one prototype, so a name asked to be "brand green" would have been blue on the whole fleet. ga_manager 0.281.0 defines those variables fleet-wide; until a device has it, the literal fallback is what a resident sees, and it is the same green.
+- Two side effects, both deliberate. The `.hdr` opacity of `.8` is **removed**, not moved to the children: a child cannot raise its parent's opacity, so a tinted chip under it could never reach full strength. That also means the running-state badge and the padlock chip, which were dimmed to `.8` by inheritance, now render at full strength — the badge already asked for `opacity: 1` and never got it, and the padlock stays muted through `--secondary-text-color` rather than through the parent. Second, the badge sits 4 px lower so it stays level with the taller chip.
+- **The version bump is load-bearing here, not bookkeeping.** The cards are served with `Cache-Control: public, max-age=2678400` (31 days) and `?v=<manifest version>` is the only cache-buster. A card whose bytes change under an unchanged `?v=` is invisible to every browser that has already loaded it — measured 2026-12-02 on a test device, where the deployed file was correct on disk and in what HA served while the browser kept showing the old card.
+
 ## 1.25.0 — 2026-11-25
 
 - Zigbee list (Odoo #1905): a device with a GA sticker reads "Thermostat (TRV-SON-12)" instead of "Thermostat 1". Only in this list; HA names are unchanged. When the device has no label file, the list says so. Needs the greenautarky_site version that sends `label`; against an older one the list looks as before.
