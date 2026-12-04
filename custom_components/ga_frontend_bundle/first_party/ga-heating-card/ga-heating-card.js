@@ -663,7 +663,14 @@ class GaHeatingCard extends HTMLElement {
           flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
         ga-heating-card .pending { display:none; font-size:.85em; margin-bottom:10px;
           padding:6px 10px; border-radius:8px; background: rgba(255,138,61,.14);
-          color: var(--ga-heat,#b35f1b); }
+          /* --ga-heat-text, NOT --ga-heat: every other rule in this file
+             uses --ga-heat as a FILL, and this is the one that uses it as
+             TEXT on a pale orange band. Measured on the rendered band at
+             .85em: #b35f1b gives 4.10 contrast, the brand #FF5722 gives 2.82.
+             Defining --ga-heat fleet-wide (ga_manager's theme) would
+             otherwise have silently replaced the readable value with the
+             unreadable one. */
+          color: var(--ga-heat-text,#b35f1b); }
         ga-heating-card .pending.on { display:block; }
         ga-heating-card .day.edited { box-shadow: inset 0 0 0 2px var(--ga-heat,#ff8a3d); }
         ga-heating-card .removed { font-size:.85em; opacity:.7; margin-top:4px; }
