@@ -114,7 +114,25 @@ const BOOST_WORD = "Boost";
 
 const STYLE = `
   ga-thermostat-card .ga-body { padding: 16px; }
-  ga-thermostat-card .hdr { font-weight: 600; opacity: .8; margin-bottom: 10px; }
+  /* The room name is what a resident looks for first, so it is the one thing in
+     the header that is NOT dimmed. The opacity used to sit on .hdr itself, and a
+     child cannot raise its parent's opacity again, so a tinted name under it
+     would have rendered washed out. REMOVED here rather than pushed down to the
+     children: .act already asked for opacity 1 and could never get it, and .lk
+     is muted by --secondary-text-color and not by this. So the badge and the
+     padlock come up to full strength too, which is what both already asked for. */
+  ga-thermostat-card .hdr { font-weight: 600; margin-bottom: 10px; }
+  /* GA green BY NAME, not --primary-color: that variable is the THEME ACCENT and
+     is not the same colour on every device -- measured 2026-12-01, it paints the
+     KI button green on one prototype device and blue on the device in the report
+     that asked for this. A name asked to be green has to be green on both.
+     A theme can still recolour it through --ga-room. */
+  ga-thermostat-card .hdr .name { display: inline-block; font-size: 18px;
+    background: var(--ga-room, #4A7D59); color: var(--ga-room-text, #fff);
+    padding: 2px 10px; border-radius: 8px; }
+  /* The running-state badge floats to the TOP of the line box, and the name is
+     now taller than it — without this the badge rides high against the chip. */
+  ga-thermostat-card .hdr:not(.notitle) .act { margin-top: 4px; }
   /* No title: the badge takes the title's place, left. A float in an otherwise
      empty line collapses the line and lets the value wrap up beside the badge. */
   ga-thermostat-card .hdr.notitle .act { float: none; }
@@ -891,7 +909,7 @@ class GaThermostatCard extends HTMLElement {
   _hdr(s, header) {
     const badge = this._actionBadge(s);
     const lock = this._childLockChip(s);
-    if (header) return `<div class="hdr">${esc(header)}${lock}${badge}</div>`;
+    if (header) return `<div class="hdr"><span class="name">${esc(header)}</span>${lock}${badge}</div>`;
     return badge || lock ? `<div class="hdr notitle">${lock}${badge}</div>` : "";
   }
 
