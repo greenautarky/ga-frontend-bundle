@@ -1,11 +1,23 @@
 # Changelog
 
-## 1.26.0 — 2026-12-03
+## 1.26.1 — 2026-12-03
 
 - Room name chip: the resident-facing room name on `ga-thermostat-card` is a green chip at a fixed 18 px, instead of undecorated text inheriting whatever size its parent set. The chip carries its own colour (`--ga-room` / `--ga-room-text`, falling back to the literal `#4A7D59` / white) rather than `--primary-color`, deliberately: `--primary-color` is Home Assistant's built-in `#009ac7` on every device but one prototype, so a name asked to be "brand green" would have been blue on the whole fleet. The literal fallback is what a resident sees until a device carries a theme that defines the variables, and it is the same green — so this card does not wait on anything and names no version of another repo. (ga_manager ships that theme separately; a version named here before it lands would be wrong either way round.)
 - Two side effects, both deliberate. The `.hdr` opacity of `.8` is **removed**, not moved to the children: a child cannot raise its parent's opacity, so a tinted chip under it could never reach full strength. That also means the running-state badge and the padlock chip, which were dimmed to `.8` by inheritance, now render at full strength — the badge already asked for `opacity: 1` and never got it, and the padlock stays muted through `--secondary-text-color` rather than through the parent. Second, the badge sits 4 px lower so it stays level with the taller chip.
 - `--ga-heat-text`: the schedule card's "being applied" banner reads a TEXT variable for its `color:`, not the fill variable every other rule in the bundle uses. `--ga-heat` was both, and a `var()` fallback applies only while the variable is undefined — so the two readings (`#ff8a3d` as a fill, `#b35f1b` as text) were each correct in isolation and silently contradictory the moment any theme defined the name. Measured on the rendered band at .85em: the darkened orange gives 4.10 contrast, the brand #FF5722 gives 2.82. The value does not change for any resident — the new variable's fallback is the old literal — and `tests/test_ga_variable_roles.py` now holds the rule for the whole first-party tree: a `--ga-*` name is a fill or a text colour, never both, and a text one says so in its name. **This no longer depends on ga_manager's theme**, which ships without `--ga-heat` for exactly this reason, so the two repos can land in either order.
 - **The version bump is load-bearing here, not bookkeeping.** The cards are served with `Cache-Control: public, max-age=2678400` (31 days) and `?v=<manifest version>` is the only cache-buster. A card whose bytes change under an unchanged `?v=` is invisible to every browser that has already loaded it — measured 2026-12-02 on a test device, where the deployed file was correct on disk and in what HA served while the browser kept showing the old card.
+
+## 1.26.0 — 2026-11-16
+
+The schedule card shows the owner's limits, and says whose they are.
+
+A building's owner can now bound what a weekly plan may be set to — a whole-day range and, through Nachtabsenkung, a range for specific hours. `ga_heating` enforces both on save. Without this the resident simply met a stepper that would not move, or typed 22 and found 20 stored, with nothing on screen to say why; a limit with no author reads as a fault in the card, and the support call that follows is about the card rather than about the setting.
+
+- **Each row is bounded by the limits for ITS OWN time**, not the day's. A 23:00 row under a 22:00–06:00 Nachtabsenkung window has a lower ceiling than the 13:00 row beside it, and both say so in the input's tooltip; the capped row also carries a small `max 20°` beside the unit, so the rule and the stepper it bounds are never read apart.
+- **One sentence above the rows** naming the hours, the temperatures and the owner — and what happens to a value outside the range, because a number that changes on save with no explanation is the thing residents report.
+- **The card clamps on input**, so the resident sees the number that will be stored rather than discovering it afterwards. `boundsAt` mirrors `limits_at` in `ga_heating`; the test walks the midnight wrap and both boundary minutes, which is where a hand-rolled range check goes wrong.
+- Nothing is shown to a building that has set no limits: there is no rule to explain.
+- Needs ga-heating 0.16.0 for `limits` and `limit_windows` on `GET /api/ga_heating/schedule`. An older component sends neither and the card falls back to its own 5–30 envelope, exactly as before.
 
 ## 1.25.0 — 2026-11-25
 
