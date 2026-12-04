@@ -297,3 +297,37 @@ def test_the_note_reaches_the_rendered_row():
       return seen['.slots'] || ''; })()""")
     assert "vorheizen" in markup, markup[:400]
     assert "ca. 00:20" in markup, markup[:400]
+
+
+def test_one_rendered_row_carries_both_the_owner_limit_and_the_preheat_note():
+    """THE MERGE SEAM (1.24.0 owner limits x 1.28.0 reachability). Both features
+    write into the same `<div class="slot">` in `_render()`; a resolution that
+    keeps one side passes every helper test of the other. The night window
+    (22:00-06:00, 16-20 C) is open for the 00:00 row, so that row must carry the
+    limit chip AND the stepper bounds, and the 06:00 rise must still say when
+    pre-heating starts; the notice above the rows must survive too."""
+    markup = run_js(CARD, """(() => {
+      const seen = {};
+      const stub = (name) => ({
+        addEventListener() {}, querySelectorAll() { return []; },
+        insertAdjacentHTML() {}, textContent: "",
+        classList: { toggle() {}, add() {}, remove() {} },
+        set innerHTML(v) { seen[name] = v; }, get innerHTML() { return seen[name] || ""; },
+      });
+      const c = Object.create(GaHeatingCard.prototype);
+      c._config = { entity: 'climate.x' };
+      c._day = 'monday';
+      c._week = { monday: [{ time: '00:00', temp: 18 }, { time: '06:00', temp: 21 }] };
+      c._saved = {};
+      c._limits = { min: 7, max: 28 };
+      c._windows = [{ from: '22:00', to: '06:00', min: 16, max: 20 }];
+      c._hass = { states: { 'climate.x': { attributes: {
+        heating_rate: { hours_per_degree: 2.0, samples: 7 } } } } };
+      c.querySelector = (sel) => stub(sel);
+      c.querySelectorAll = () => [];
+      c._build();
+      c._render();
+      return seen['.slots'] || ''; })()""")
+    assert 'class="ownerlimit"' in markup, markup[:600]       # from 1.24.0
+    assert 'class="capped"' in markup and 'max="20"' in markup, markup[:900]
+    assert "ca. 00:20" in markup and "vorheizen" in markup, markup[:900]  # 1.28.0

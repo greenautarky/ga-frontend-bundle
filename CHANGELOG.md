@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.28.0 — 2026-11-25
+## 1.28.0 — 2026-12-04
 
 **Every heat-up slot in the weekly plan says when pre-heating starts, and warns when the time is too tight** (asked for 2026-11-20).
 
@@ -24,13 +24,68 @@ The stand-in is the **median of the other rooms in the same home**, falling back
 
 A published rate that is `0`, negative or not a number is treated as **no measurement**, not as an infinitely fast room.
 
-> **Needs ga-heating >= 0.17.3** for a room's *own* measured rate. Against an older engine every room falls back to the sibling median and then the constant, marked provisional — the feature works, it is just not yet measuring this building.
+> **Needs ga-heating >= 0.17.1** for a room's *own* measured rate. Against an older engine every room falls back to the sibling median and then the constant, marked provisional — the feature works, it is just not yet measuring this building.
 
 ### Tests
 
 23 cases in `tests/test_schedule_reachability.py`, running the shipped bytes in a VM. Every guard verified red against a mutation of the thing it guards (17 mutations): every slot annotated rather than only the rises, the noise floor removed, each of the add-on's two quirks tidied away, the stand-in dropped, the earliest time not offered, midnight not wrapping, the warning indistinguishable from the calm case, the note never reaching the rendered row, a zero rate taken as a measurement, the stand-in drifting back to 0.5, a borrowed rate presented as a measurement, the sibling lookup skipped, each rounding reversed, and minute precision claimed again.
 
 Two of them caught defects before this ran anywhere: the first version suggested `frühestens ca. 12:45` on a 30-minute slot grid — a time the resident cannot type — and an earlier one printed *Aufheizdauer noch unbekannt* on every falling slot in a flat with no measurements.
+
+## 1.27.0 — 2026-11-25
+
+**Boost from the room's own card, in one tap** (asked for 2026-11-17).
+
+It was already possible and nobody could find it. `ga_heating.boost` has always taken an `entity_id`, and the whole-home card can boost a selection of rooms — but behind a room picker, on a card whose own header calls it "the whole-home heating controls". Meanwhile the room's own card had shown a *running* boost since 1.19.x, with a `Beenden` button beside it: a resident who found the stop had nowhere to look for the start.
+
+- **A Boost button on `ga-thermostat-card`**, on its own row directly under KI / MANUEL / AUS. One tap asks for 15 minutes — the same number the house button uses, pinned by a test so the two cannot drift. `boost_minutes:` overrides it for a hand-written dashboard, clamped to 1…240 so a typo is a short boost rather than a service call ga_heating rejects.
+- It reaches every layout, because it rides on `_modeRow` — `classic`, `setpoint` and `dial` all compose through it.
+- **Hidden exactly when a press could not win**, which is ga_heating's own precedence (window > ichb > boost > absence > slot): no button with a window open or a balancing run in progress, because the service would accept the press and the valves would not move — the same lie as a `Beenden` on an open window. During an **Urlaub** it stays, since a boost outranks an absence. While a boost runs, the row above is the control.
+- The press always sends an explicit `temperature`, and it is **3 °C above whichever is higher, the room or the setpoint it is on**, capped at the room's `max_temp`. 3 is ga_heating's own `BOOST_STEP`. Above the *room*, not merely above the setpoint, because an AUS room's radiators sit at their frost value and `frost + 3` is 11 °C in a room at 19 — a press that sent that would be a button that did nothing.
+- **While a boost runs the card shows the word `Boost` where the target number goes**, and drops the controls that cannot move it — the − / + in `classic` and `setpoint`, the drag on the `dial`, and the `ZIEL` caption. The row beneath still says *Boost noch 14 min — bis 10:05* with its `Beenden`, and the controls come back with it.
+
+### Why it no longer asks for 30 °C, and shows a word instead
+
+Both boost buttons used to send the room's `max_temp` to emulate "open the valves 100 %". It did open them — and every room card then read **30.0**, because `target_temperature` reports the setpoint the *radiators* are on, not what the plan intends. A resident reading that as "this room is being driven to 30 degrees" is reading the number correctly ("30 is not accurate, we dont want to reach 30", 2026-11-18).
+
+A TRV calls for heat on the gap between its setpoint and what it reads, and a room does not climb 3 K in fifteen minutes — so for a run this short, 3 °C holds the valve open exactly as 30 did, while asking for nothing that could be overshot into if the run is ever extended. What it deliberately does **not** touch is `valve_opening_degree`: that is how far the valve opens once the TRV has decided to heat, not the lever that makes it decide, and on this hardware it never moves off 100 anyway (14 827 samples over 30 days on one device, all 100.0).
+
+The number is honest again at 3 °C, but it is still the *override's* number rather than the room's own decision, and `24.0` on a room somebody set to 21 invites the same question `30.0` did. So for the minutes it runs, the slot says what is happening instead of to what. The − / + go with it because they provably cannot move it: `_apply` keeps writing the override's value to the valves for as long as the boost outranks the room's stored decision, so a press lands, is kept for afterwards, and shows nothing meanwhile. This card already hides a control that cannot win — the Boost button itself, with a window open.
+
+The whole-home card changed with it, including its wording: "voll aufgedreht" and "Ventile ganz offen" were describing the 30 °C emulation.
+
+**Nothing changed about where a boost hands the room back to.** It lives in ga_heating's `_overrides` and never touched the stored mode or `manual_until`, so a room boosted out of MANUELL returns to MANUELL at its own setpoint with its original clock still running, and one boosted out of KI returns to KI on the current slot. A manual period that would have ended during the boost ends there, which is right: a boost should not extend a decision the resident time-boxed.
+
+### Why it is not in the mode row, and not in the timer row
+
+`KI / MANUEL / AUS` come from `hvac_modes` and are states a room can be left in; a boost runs *over* whichever is chosen and hands the room back. In that row it would read as a fourth state, and the row's own `s.state === m` highlight has nothing true to say about it.
+
+The manual/override row was the tempting home, because `Beenden` already lives there — but that row renders **nothing** for a room following its plan, deliberately, so such a room grows no empty timer (`test_no_override_renders_nothing`). Reaching the common case from inside it would have meant breaking that rule, so the button got a row of its own.
+
+### Tests
+
+40 cases in `tests/test_thermostat_room_boost.py`, running the shipped bytes in a VM. Each guard was verified red against a mutation of the thing it guards: the row not appended to `_modeRow` (2 red), the precedence rule dropped (3 red), the button missing from the delegated click selector (2 red), the temperature omitted from the call (2 red), the duration left unclamped (2 red), and for the change below: the room ignored in favour of the setpoint alone, the cap dropped, `max_temp` sent again, the rounding removed, the number left in place in each of the three layouts, the − / + and the dial drag left live, the pending value painted over the word, an inactive boost counted as running, and the two cards' step allowed to drift (14 mutations, every one red).
+
+One of them found a defect in the first version of this change before it ever ran on a device: `Number(null)` is `0` and passes `Number.isFinite`, so a room publishing `max_temp: null` would have been boosted to **0 °C** — the exact opposite of the press. The guard is now `isFinite(max) && max > 0`.
+
+## 1.26.1 — 2026-12-03
+
+- Room name chip: the resident-facing room name on `ga-thermostat-card` is a green chip at a fixed 18 px, instead of undecorated text inheriting whatever size its parent set. The chip carries its own colour (`--ga-room` / `--ga-room-text`, falling back to the literal `#4A7D59` / white) rather than `--primary-color`, deliberately: `--primary-color` is Home Assistant's built-in `#009ac7` on every device but one prototype, so a name asked to be "brand green" would have been blue on the whole fleet. The literal fallback is what a resident sees until a device carries a theme that defines the variables, and it is the same green — so this card does not wait on anything and names no version of another repo. (ga_manager ships that theme separately; a version named here before it lands would be wrong either way round.)
+- Two side effects, both deliberate. The `.hdr` opacity of `.8` is **removed**, not moved to the children: a child cannot raise its parent's opacity, so a tinted chip under it could never reach full strength. That also means the running-state badge and the padlock chip, which were dimmed to `.8` by inheritance, now render at full strength — the badge already asked for `opacity: 1` and never got it, and the padlock stays muted through `--secondary-text-color` rather than through the parent. Second, the badge sits 4 px lower so it stays level with the taller chip.
+- `--ga-heat-text`: the schedule card's "being applied" banner reads a TEXT variable for its `color:`, not the fill variable every other rule in the bundle uses. `--ga-heat` was both, and a `var()` fallback applies only while the variable is undefined — so the two readings (`#ff8a3d` as a fill, `#b35f1b` as text) were each correct in isolation and silently contradictory the moment any theme defined the name. Measured on the rendered band at .85em: the darkened orange gives 4.10 contrast, the brand #FF5722 gives 2.82. The value does not change for any resident — the new variable's fallback is the old literal — and `tests/test_ga_variable_roles.py` now holds the rule for the whole first-party tree: a `--ga-*` name is a fill or a text colour, never both, and a text one says so in its name. **This no longer depends on ga_manager's theme**, which ships without `--ga-heat` for exactly this reason, so the two repos can land in either order.
+- **The version bump is load-bearing here, not bookkeeping.** The cards are served with `Cache-Control: public, max-age=2678400` (31 days) and `?v=<manifest version>` is the only cache-buster. A card whose bytes change under an unchanged `?v=` is invisible to every browser that has already loaded it — measured 2026-12-02 on a test device, where the deployed file was correct on disk and in what HA served while the browser kept showing the old card.
+
+## 1.26.0 — 2026-11-16
+
+The schedule card shows the owner's limits, and says whose they are.
+
+A building's owner can now bound what a weekly plan may be set to — a whole-day range and, through Nachtabsenkung, a range for specific hours. `ga_heating` enforces both on save. Without this the resident simply met a stepper that would not move, or typed 22 and found 20 stored, with nothing on screen to say why; a limit with no author reads as a fault in the card, and the support call that follows is about the card rather than about the setting.
+
+- **Each row is bounded by the limits for ITS OWN time**, not the day's. A 23:00 row under a 22:00–06:00 Nachtabsenkung window has a lower ceiling than the 13:00 row beside it, and both say so in the input's tooltip; the capped row also carries a small `max 20°` beside the unit, so the rule and the stepper it bounds are never read apart.
+- **One sentence above the rows** naming the hours, the temperatures and the owner — and what happens to a value outside the range, because a number that changes on save with no explanation is the thing residents report.
+- **The card clamps on input**, so the resident sees the number that will be stored rather than discovering it afterwards. `boundsAt` mirrors `limits_at` in `ga_heating`; the test walks the midnight wrap and both boundary minutes, which is where a hand-rolled range check goes wrong.
+- Nothing is shown to a building that has set no limits: there is no rule to explain.
+- Needs ga-heating 0.16.0 for `limits` and `limit_windows` on `GET /api/ga_heating/schedule`. An older component sends neither and the card falls back to its own 5–30 envelope, exactly as before.
 
 ## 1.25.0 — 2026-11-25
 
