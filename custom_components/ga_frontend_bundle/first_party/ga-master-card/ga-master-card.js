@@ -11,6 +11,12 @@
  *     its room, battery and LQI (Odoo #2144), and a software-version tile
  *     (Odoo #2145). Both are rendered from greenautarky_site endpoints that read
  *     the live state on every request; nothing here keeps a list or a cache.
+ *   - the Ethernet choice (1.26.0, Odoo #2226): switch it on, and withdraw the
+ *     consent again, with the wizard's own notice (text and version come from
+ *     the server, never from this file). The switch is a DISPLAY of what the
+ *     device allows: it is locked, with the reason, while Ethernet cannot be
+ *     switched off (no mobile connection set up, no working alternative right
+ *     now). The server refuses the same request on its own.
  *   - Danger zone (KB #169): remove all sub-users. The full site reset is
  *     withdrawn from the card since 1.23.6 (it wiped rooms and heating config
  *     and one of its options left Core + z2m stopped). The card shows a note
@@ -30,6 +36,9 @@ const API_HOUSEHOLD = "greenautarky_site/household";
 // Read-only facts for the Einstellungen page (greenautarky_site >= 2.13.0).
 const API_ZIGBEE = "greenautarky_site/zigbee_devices";
 const API_VERSIONS = "greenautarky_site/versions";
+// The Ethernet choice (greenautarky_site >= 2.17.0, Odoo #2226): the same notice
+// and the same consent record as the onboarding wizard's Ethernet step.
+const API_ETHERNET = "greenautarky_site/ethernet_settings";
 
 // What counts as weak. zigbee2mqtt reports LQI as 0-255; a device below LQI_WEAK
 // drops frames. A battery at or below BATTERY_LOW needs new cells soon.
@@ -155,6 +164,39 @@ function renderVersions(v) {
   );
 }
 
+/**
+ * The Ethernet section (Odoo #2226). `d` is the server's answer: the wizard's
+ * notice (`notice.text.de`, `notice.version`), what the device says now
+ * (`enabled`, `can_disable`, `host`) and, when the switch is locked, why
+ * (`reason_text.de`). Nothing is decided here: a locked switch is the server's
+ * verdict shown, and the server refuses the same request without this card.
+ */
+function renderEthernet(d) {
+  const t = (d.notice && d.notice.text && d.notice.text.de) || {};
+  const known = d.enabled === true || d.enabled === false;
+  const on = known ? d.enabled === true : !!(d.consent && d.consent.value === true);
+  const hostOk = d.host === "ok";
+  // Off -> on needs the device; on -> off needs the device AND its permission.
+  const locked = !hostOk || (on && !d.can_disable);
+  const why = d.reason_text && d.reason_text.de;
+  const c = d.consent;
+  const when = c && c.accepted_at ? String(c.accepted_at).replace("T", " ").slice(0, 16) : "";
+  return (
+    `<div class="eth-notice"><b>${esc(t.header)}</b>` +
+    `<p>${esc(t.intro)}</p>` +
+    `<div class="eth-hint">${esc(t.warning)}</div></div>` +
+    `<label class="eth-row"><span><b>${esc(t.toggle_heading)}</b>` +
+    `<span class="muted eth-desc">${esc(t.toggle_description)}</span></span>` +
+    `<input type="checkbox" class="eth-switch" role="switch" ${on ? "checked" : ""} ${locked ? "disabled" : ""}></label>` +
+    (locked && why ? `<div class="eth-why">${esc(why)}</div>` : "") +
+    (on && !locked && d.withdraw_warning
+      ? `<div class="muted eth-warn">${esc(d.withdraw_warning.de)}</div>` : "") +
+    `<div class="muted eth-meta">Datenschutzhinweis, Version ${esc(d.notice && d.notice.version)}` +
+    (c ? ` · zuletzt ${c.value === false ? "abgeschaltet" : "bestätigt"}${when ? " am " + esc(when) : ""}` : "") +
+    `</div>`
+  );
+}
+
 class GaMasterCard extends HTMLElement {
   setConfig(config) {
     this._config = config || {};
@@ -215,6 +257,9 @@ class GaMasterCard extends HTMLElement {
 
           <h4>Software</h4>
           <div class="sw">Lade…</div>
+
+          <h4>Netzwerk</h4>
+          <div class="eth">Lade…</div>
 
           <h4 class="danger-h">Gefahrenbereich</h4>
           <div class="danger-zone">
@@ -291,6 +336,14 @@ class GaMasterCard extends HTMLElement {
         ga-master-card .sw-bundle { font-size:1.25em; }
         ga-master-card .sw-group { margin-top:12px; }
         ga-master-card .sw-ver { font-family:monospace; text-align:right; }
+        ga-master-card .eth-notice p { margin:6px 0; font-size:.92em; line-height:1.5; }
+        ga-master-card .eth-hint { background:#fff3cd; border:1px solid #ffc107; border-radius:8px; padding:8px 12px; margin:8px 0; font-size:.88em; color:#856404; }
+        ga-master-card .eth-row { display:flex; gap:14px; align-items:center; justify-content:space-between; padding:10px 0; cursor:pointer; }
+        ga-master-card .eth-desc { display:block; }
+        ga-master-card .eth-switch { width:22px; height:22px; flex:none; }
+        ga-master-card .eth-switch:disabled { cursor:not-allowed; }
+        ga-master-card .eth-why { border:1px solid var(--divider-color,#e0e0e0); border-radius:8px; padding:8px 12px; font-size:.9em; }
+        ga-master-card .eth-warn, ga-master-card .eth-meta { margin-top:6px; }
         ga-master-card .btn { font-family:inherit; font-size:.9em; font-weight:600; padding:8px 14px; border:none; border-radius:20px; cursor:pointer; background: var(--secondary-background-color,#e8e8e8); color: var(--primary-text-color,#212121); }
         ga-master-card .btn:hover { filter:brightness(.97); }
         ga-master-card .btn.primary { background: var(--primary-color,#03a9f4); color:#fff; }
@@ -326,6 +379,40 @@ class GaMasterCard extends HTMLElement {
     this._buildDangerZone();
   }
 
+  // The Ethernet choice. Asked on every load; the answer is what the DEVICE says
+  // right now. A failure shows in its own block, like the facts above.
+  async _loadEthernet() {
+    const box = this._root.querySelector(".eth");
+    try {
+      const d = await this._api("GET", API_ETHERNET);
+      box.innerHTML = renderEthernet(d);
+      const sw = box.querySelector(".eth-switch");
+      if (sw) sw.addEventListener("change", () => this._setEthernet(sw));
+    } catch (e) {
+      if (e && e.status_code === 403) {
+        box.innerHTML = '<div class="muted">Nur für Hauptnutzer.</div>';
+        return;
+      }
+      box.innerHTML = `<div class="muted">Netzwerk-Einstellung nicht verfügbar: ${esc(this._errText(e))}</div>`;
+    }
+  }
+
+  async _setEthernet(sw) {
+    const want = sw.checked;
+    sw.disabled = true;
+    try {
+      await this._api("POST", API_ETHERNET, { enable_ethernet: want });
+      this._flash("ok", want ? "Ethernet ist eingeschaltet." : "Ethernet ist abgeschaltet.");
+    } catch (e) {
+      // Refused or unanswered: the switch goes back to what is true, and the
+      // reason is shown in words (the server's, not a code).
+      const b = (e && e.body) || {};
+      const why = b.reason_text && b.reason_text.de;
+      this._flash("err", why || this._errText(e));
+    }
+    await this._loadEthernet();
+  }
+
   // The two read-only blocks above the danger zone. Each asks the server on every
   // call and renders the answer as it is; a failure shows in its own block and
   // never blocks the user list or the danger zone.
@@ -351,6 +438,7 @@ class GaMasterCard extends HTMLElement {
 
   async _load() {
     this._loadFacts();
+    this._loadEthernet();
     try {
       const data = await this._api("GET", API + "/list");
       this._state = data;
