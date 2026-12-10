@@ -67,4 +67,8 @@ EARLY_INJECT_ASSET_IDS = (
     # neutralises two shortcuts on whichever page the resident is on. Defines no
     # element, and has to be on every page, not only on a dashboard.
     "ga-resident-chrome",
+    # A theme can fill the ACTIVE dashboard tab (--ga-tab-active / --ga-tab-active-
+    # text): one rule in hui-root's shadow root, inert while no theme states them.
+    # Defines no element, has to be early like the two above.
+    "ga-tab-chrome",
 )

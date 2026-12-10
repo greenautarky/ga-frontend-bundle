@@ -120,6 +120,7 @@ async def test_first_party_delivery(hass, enable_custom_integrations):
         f"{FIRST_PARTY_URL_BASE}/ga-registry-guard/ga-registry-guard.js",
         f"{FIRST_PARTY_URL_BASE}/ga-resident-chrome/ga-resident-chrome.js",
         f"{FIRST_PARTY_URL_BASE}/ga-sidebar-default/ga-sidebar-default.js",
+        f"{FIRST_PARTY_URL_BASE}/ga-tab-chrome/ga-tab-chrome.js",
     }, f"unexpected first-party module on the early-injection path: {injected_fp}"
     assert "ga-master-card" in data["first_party_resources"]
 
