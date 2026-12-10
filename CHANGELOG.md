@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.30.0 — 2026-12-10 (draft)
+
+- **A theme can fill the active dashboard tab** (Thomas, 2026-12-10). Before: Home Assistant 2026.10 gives a theme one lever on the tabs, the 2 px underline (`--app-header-selection-bar-color`); text colour is tied to `--app-header-text-color` and there is no background variable. After: new early-injected asset `ga-tab-chrome` adds one rule to hui-root's shadow root that reads `--ga-tab-active` (fill) and `--ga-tab-active-text`. **With neither defined nothing changes** (fill `transparent`, text Core's own), so this is inert until a theme (ga_manager) states them.
+
 ## 1.29.0 — 2026-12-08
 
 - Einstellungen: **Netzwerk** (Odoo #2226). Before: the Ethernet choice could be made once, in the onboarding wizard, and never taken back. After: a section "Netzwerk" before the Gefahrenbereich shows the wizard's own notice (the words and the version come from the server, which serves the wizard's text) and a switch to turn Ethernet on and to withdraw the consent again. The switch only shows what the device allows: while Ethernet cannot be switched off (no mobile connection set up for the installation, no other working connection right now, an operator-fixed setting, or the device did not answer) it is locked, with the reason in words, and a click sends nothing. If the server refuses a request the card had allowed, the reason is shown and the switch goes back to what is true. Needs greenautarky_site >= 2.17.0 (the endpoint; against an older one the section shows "nicht verfügbar" and nothing else changes) and an OS with the request handler for the device side. Tests: `test_master_card_ethernet.py` (Chromium, red before, green after).
