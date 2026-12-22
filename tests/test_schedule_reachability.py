@@ -329,5 +329,11 @@ def test_one_rendered_row_carries_both_the_owner_limit_and_the_preheat_note():
       c._render();
       return seen['.slots'] || ''; })()""")
     assert 'class="ownerlimit"' in markup, markup[:600]       # from 1.24.0
-    assert 'class="capped"' in markup and 'max="20"' in markup, markup[:900]
+    # `max="20"` was the temperature INPUT's attribute. The field is a
+    # <select> since 1.32.0, so the ceiling is carried by the options
+    # themselves and named on the row; there is no max attribute left to
+    # read. The row-scoped marker is the assertion that still means
+    # something — the second row of this fixture sits outside the window
+    # and must not carry one.
+    assert 'class="capped">max 20' in markup, markup[:900]
     assert "ca. 00:20" in markup and "vorheizen" in markup, markup[:900]  # 1.28.0

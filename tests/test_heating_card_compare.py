@@ -163,10 +163,20 @@ def test_something_that_is_not_a_time_is_refused(junk):
     assert json.loads(run_js(CARD, f'JSON.stringify(snapTime("{junk}"))')) is None
 
 
-def test_the_input_asks_the_picker_for_half_hours_too():
+def test_the_picker_is_built_from_half_hours_not_asked_for_them():
+    """`step` was ADVICE; the options ARE the grid.
+
+    This asked for `step="${SNAP_MINUTES * 60}"` on a time input until
+    2026-12-22. A phone ignores it — the iOS wheel offered every minute and
+    `snapTime` corrected the value after the resident pressed save — so the
+    field became a <select> whose options are the 48 legal times. The
+    half-hour constant still has to drive them, and the free input must not
+    come back, which is what the third assertion is for.
+    """
     src = CARD.read_text(encoding="utf-8")
-    assert 'step="${SNAP_MINUTES * 60}"' in src
     assert "const SNAP_MINUTES = 30;" in src
+    assert "mins += SNAP_MINUTES" in src
+    assert 'type="time"' not in src
 
 
 # ── the two plans are drawn on ONE scale ────────────────────────────────────

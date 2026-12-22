@@ -50,12 +50,17 @@ EXPECTED_ATTRS = {
         # minute and `snapTime` corrected the value afterwards. It is now
         # a <select> built from the 48 legal times, which means a time
         # from Home Assistant is MATCHED against that grid rather than
-        # echoed into the page. A probe matches nothing, so nothing is
-        # selected — a stronger guarantee than escaping, and one that
-        # only reads as a pass while the field is still there, which is
-        # what `select.t@data-f` is for.
+        # echoed into the page — a stronger guarantee than escaping, and
+        # one that only reads as a pass while the field is still there,
+        # which is what `select.t@data-f` is for.
+        #
+        # THE PROBE IS IN THE ROOM'S NAME, NOT IN THE TIME, so this
+        # fixture's own 00:00 is a legal time and IS selected. Pinning the
+        # value says the grid MATCHED it rather than echoed it; a probe in
+        # the time field would match nothing and select nothing, which is
+        # what the temperature field below shows.
         "select.t@data-f": "time",
-        "select.t option[selected]@value": None,
+        "select.t option[selected]@value": "00:00",
         # The temperature field went the same way on the same day, and for
         # the same reason: `step` is advice a phone ignores. It is a list
         # spanning the slot's own min..max, so a temperature from Home
