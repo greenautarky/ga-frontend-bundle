@@ -90,9 +90,9 @@ def off_grid_window() -> dict:
 def test_the_time_field_is_a_list_of_choices_not_a_free_clock(on_grid):
     """An INPUT is what let a phone offer 14:17. A SELECT cannot."""
     assert on_grid["tag"] == "SELECT", (
-        "the time field is a <%s> again — `step` does not bind a phone's "
-        "picker, so a free time field can offer minutes the plan will then "
-        "silently correct" % str(on_grid["tag"]).lower()
+        f"the time field is a <{str(on_grid['tag']).lower()}> again — `step` "
+        "does not bind a phone's picker, so a free time field can offer minutes "
+        "the plan will then silently correct"
     )
 
 
@@ -172,7 +172,7 @@ def test_it_spans_the_buildings_limits(on_grid):
 def test_it_steps_by_half_a_degree(on_grid):
     vals = on_grid["tempValues"]
     assert len(vals) == 47
-    assert all(abs(b - a - 0.5) < 1e-9 for a, b in zip(vals, vals[1:]))
+    assert all(abs(b - a - 0.5) < 1e-9 for a, b in zip(vals, vals[1:], strict=False))
     assert 20.5 in vals
 
 
