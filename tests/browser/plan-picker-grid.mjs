@@ -60,6 +60,15 @@ const SCENARIOS = [
     slots: [{ time: "06:14", temp: 31.5 }, { time: "14:00", temp: 24 }],
     pick: null,
   },
+  {
+    // A Nachtabsenkung window: the bounds belong to the TIME, so moving a
+    // row into the window has to re-apply them to its temperature.
+    name: "a row moved into a window",
+    slots: [{ time: "13:00", temp: 22 }],
+    windows: [{ from: "22:00", to: "06:00", min: 5, max: 18 }],
+    moveTimeTo: "23:00",
+    pick: null,
+  },
 ];
 
 const browser = await chromium.launch({ headless: true });
@@ -101,7 +110,8 @@ try {
         async callApi(method, path) {
           if (method.toLowerCase() === "get" && path.startsWith("ga_heating/schedule")) {
             return JSON.parse(JSON.stringify(
-              { days, limits: { min: 5, max: 28 }, limit_windows: [] }));
+              { days, limits: { min: 5, max: 28 },
+                limit_windows: sc.windows || [] }));
           }
           throw { message: "not available in this harness: " + path };
         },
@@ -133,6 +143,7 @@ try {
         tempValues: tField ? [...tField.options].map((o) => Number(o.value)) : [],
         tempSelected: tField ? Number(tField.value) : null,
         tempAfterChange: null,
+        tempAfterTimeMove: null,
         tag: field ? field.tagName : null,
         values: field ? [...field.options].map((o) => o.value) : [],
         selected: field ? field.value : null,
@@ -140,19 +151,30 @@ try {
       };
       result.offGrid = result.values.filter((v) => !/^([01]\d|2[0-3]):(00|30)$/.test(v));
 
+      if (sc.moveTimeTo && field) {
+        field.value = sc.moveTimeTo;
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 80));
+        result.tempAfterTimeMove = el._week[el._day]
+          .filter((s) => s.time === sc.moveTimeTo)
+          .map((s) => Number(s.temp));
+      }
       if (sc.pickTemp && tField) {
         tField.value = String(sc.pickTemp);
         tField.dispatchEvent(new Event("change", { bubbles: true }));
         await new Promise((r) => setTimeout(r, 80));
-        result.tempAfterChange = [...el.querySelectorAll('.slot [data-f="temp"]')]
-          .map((f) => Number(f.value));
+        // READ THE CARD'S MODEL, NOT THE DOM WE JUST WROTE. Assigning
+        // `field.value` and reading `field.value` back passes even when the
+        // change handler never fires — the select still carries what the
+        // harness put there. `_week` is what gets saved, so it is what the
+        // question is about.
+        result.tempAfterChange = el._week[el._day].map((s) => Number(s.temp));
       }
       if (sc.pick && field) {
         field.value = sc.pick;
         field.dispatchEvent(new Event("change", { bubbles: true }));
         await new Promise((r) => setTimeout(r, 80));
-        result.afterChange = [...el.querySelectorAll('.slot [data-f="time"]')]
-          .map((f) => f.value);
+        result.afterChange = el._week[el._day].map((s) => s.time);
       }
       return result;
     }, { sc, DAYS });

@@ -44,6 +44,7 @@ HARNESS = BROWSER_DIR / "plan-picker-grid.mjs"
 
 ON_GRID = "a plan on the grid"
 OFF_GRID = "a plan holding an off-grid time"
+MOVED = "a row moved into a window"
 
 _RESULT: dict | None = None
 
@@ -79,6 +80,13 @@ def on_grid() -> dict:
     return sc
 
 
+@pytest.fixture(scope="module")
+def off_grid_window() -> dict:
+    sc = _result()["scenarios"][MOVED]
+    assert not sc["errors"], f"the card threw in the page: {sc['errors']}"
+    return sc
+
+
 def test_the_time_field_is_a_list_of_choices_not_a_free_clock(on_grid):
     """An INPUT is what let a phone offer 14:17. A SELECT cannot."""
     assert on_grid["tag"] == "SELECT", (
@@ -110,9 +118,14 @@ def test_the_field_shows_the_time_the_row_actually_holds(on_grid):
 def test_choosing_a_time_changes_the_plan(on_grid):
     """A rendered but unwired picker is the easy way to get this wrong.
 
-    The change handler bound `querySelectorAll("input")`; a <select> is not an
-    <input>, so without widening it the field would look perfect and do
-    nothing.
+    The change handler bound ``querySelectorAll("input")``; a <select> is not an
+    <input>, so without widening it the field would look perfect and do nothing.
+
+    THIS READS THE CARD'S MODEL, NOT THE DOM. An earlier version of this test
+    assigned ``field.value`` and read ``field.value`` back, which passes with the
+    handler un-widened: nothing re-renders and the select still carries what the
+    harness put there. ``_week`` is what gets saved, so it is the only honest
+    place to look.
     """
     assert on_grid["afterChange"] is not None
     assert on_grid["pick"] in on_grid["afterChange"], (
@@ -188,3 +201,43 @@ def test_a_temperature_stored_outside_the_limits_is_kept():
     assert sc["tempSelected"] == 31.5
     out = [v for v in sc["tempValues"] if v < 5 or v > 28]
     assert out == [31.5], f"exactly the stored one may be out of range; got {out}"
+
+
+def test_choosing_a_temperature_reaches_the_model_too(on_grid):
+    """The same question for the temperature field, which had no guard at all.
+
+    For times, an un-widened handler was caught indirectly by the sort-order
+    test — with no re-render the day is not sorted. Nothing sorted the
+    temperatures, so this one was unguarded.
+    """
+    assert on_grid["tempAfterChange"] is not None
+    assert on_grid["pickTemp"] in on_grid["tempAfterChange"], (
+        f"chose {on_grid['pickTemp']}, the plan holds {on_grid['tempAfterChange']}"
+    )
+
+
+def test_the_offered_range_never_steps_outside_the_limits(on_grid):
+    """`Math.round` on an off-grid limit snapped the ends OUTWARD.
+
+    A floor of 16.1 offered 16.0 — below the owner's own minimum, which the save
+    then clamps or drops. The ends are ceil/floor now, so every option offered
+    is inside the range it claims to span.
+    """
+    vals = on_grid["tempValues"]
+    assert vals[0] >= 5, vals[0]
+    assert vals[-1] <= 28, vals[-1]
+
+
+def test_a_row_moved_into_a_window_is_re_clamped(off_grid_window):
+    """The bounds belong to the TIME, so moving a row must re-apply them.
+
+    Moving a 22.0 row to 23:00 under a Nachtabsenkung capped at 18 left the
+    temperature at 22.0, re-offered it as selected beside "max 18°", and the
+    component stored 18.0 on save — the "card loses the edit" complaint this
+    change exists to end, in the one place the change itself opened.
+    """
+    assert off_grid_window["tempAfterTimeMove"] is not None
+    assert max(off_grid_window["tempAfterTimeMove"]) <= 18, (
+        f"a row kept a temperature its new time cannot hold: "
+        f"{off_grid_window['tempAfterTimeMove']}"
+    )

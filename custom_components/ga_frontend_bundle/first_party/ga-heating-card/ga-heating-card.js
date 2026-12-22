@@ -318,9 +318,21 @@ function tempOptions(current, b) {
     return has
       ? `<option value="${now}" selected>${esc(degrees(now))}</option>` : "";
   }
+  // A CEILING THE SERVER CANNOT RAISE. `lo` and `hi` come from the building's
+  // limits over the API, and the only other guards are `isFinite` and `hi >= lo`
+  // - so a corrupt `max` (1e9) would spin this loop for billions of iterations
+  // and freeze the tab the resident is holding. Nothing a heating plan can
+  // legitimately hold lies outside TMIN..TMAX, so that is the bound.
+  // INWARD, not nearest. `Math.round(v * 2) / 2` on a limit that is not on
+  // the half-degree grid snaps the ends OUTWARD: a floor of 16.1 offered
+  // 16.0, below the owner's own minimum, which the save then clamps or drops.
+  // Ceil the floor and floor the ceiling, so every option offered is inside
+  // the range it claims to span.
+  const first = Math.ceil(lo * 2) / 2;
+  const top = Math.floor(Math.min(hi, TMAX) * 2) / 2;
   const out = [];
   let onGrid = false;
-  for (let v = lo; v <= hi + 1e-9; v += TEMP_STEP) {
+  for (let v = first; v <= top + 1e-9; v += TEMP_STEP) {
     const r = Math.round(v * 2) / 2;
     const sel = has && Math.abs(r - now) < 1e-9;
     if (sel) onGrid = true;
@@ -328,9 +340,17 @@ function tempOptions(current, b) {
       + `${esc(degrees(r))}</option>`);
   }
   if (has && !onGrid) {
-    const below = now < lo;
-    out[below ? "unshift" : "push"](
-      `<option value="${now}" selected>${esc(degrees(now))}</option>`);
+    // IN ORDER, not at an end. An in-range off-grid value (20.3 between 20.0
+    // and 20.5) was appended after the maximum, so the wheel showed it below
+    // 30.0 - a resident scrolling for their own value would not find it where
+    // it belongs. Insert it at its own position; only a value outside the
+    // range lands at an end, which is where it does belong.
+    const opt = `<option value="${now}" selected>${esc(degrees(now))}</option>`;
+    const at = out.findIndex((o) => {
+      const m = /value="([-0-9.]+)"/.exec(o);
+      return m && Number(m[1]) > now;
+    });
+    if (at < 0) out.push(opt); else out.splice(at, 0, opt);
   }
   return out.join("");
 }
@@ -841,6 +861,17 @@ class GaHeatingCard extends HTMLElement {
       const t = snapTime(value);
       if (t === null) return;  // not a time: leave the plan as it was
       s.time = t;
+      // AND RE-CLAMP THE TEMPERATURE, because the bounds belong to the TIME.
+      // Without this, moving a 22.0 row to 23:00 under a Nachtabsenkung
+      // capped at 18 left `s.temp` at 22.0; `tempOptions` then re-offered it
+      // as the selected out-of-range option beside "max 18°", the resident
+      // pressed save, and the component stored 18.0. That is the "card loses
+      // the edit" complaint this change exists to end, reappearing in a new
+      // place - the one the change itself opened.
+      const nb = boundsAt(t, this._limits, this._windows);
+      if (Number.isFinite(Number(s.temp))) {
+        s.temp = Math.min(nb.max, Math.max(nb.min, Number(s.temp)));
+      }
     }
     else {
       // Clamped to the bounds for THIS slot's time, not the day's: a 23:00 row
