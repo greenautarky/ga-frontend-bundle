@@ -48,6 +48,17 @@ const COMMIT_DELAY_MS = 400;
 //: nothing, so "wait for confirmation" is a wait that never ends.
 const PENDING_TTL_MS = 8000;
 
+/**
+ * How recently a `preheat` calibration must have been WRITTEN to count as one.
+ *
+ * ga_heating rate-limits calibration writes to 10 minutes
+ * (`CALIBRATION_MIN_INTERVAL`), so a live pre-heat can legitimately show a
+ * write that old; 15 gives slack for a slow cycle without letting a latch
+ * through. See the long note in `_preheatRowOrThrow` for why a timestamp is
+ * needed at all.
+ */
+const PREHEAT_FRESH_MS = 15 * 60 * 1000;
+
 //: AUS ... MANUEL ... KI, left to right — least heating to most, so the row
 //: reads as one scale instead of three unrelated buttons. Asked for 2026-09-30.
 //: ORDER IS PRESENTATION ONLY: each button carries its own `data-mode` and the
@@ -165,6 +176,8 @@ const STYLE = `
   ga-thermostat-card .manualrow { display: flex; align-items: center; gap: 6px;
     margin-top: 8px; font-size: 13px; opacity: .85; }
   ga-thermostat-card .manualrow ha-icon { --mdc-icon-size: 18px; }
+  /* The same row, in the heat colour, because it is explaining heat. */
+  ga-thermostat-card .manualrow.preheat { color: var(--ga-heat-text, #b95b0b); }
   /* The way out, beside the thing it ends. Quiet by default: the row is a
      statement, and the button is only for the resident who disagrees with it. */
   ga-thermostat-card .manualrow .endov { margin-left: auto; font-family: inherit;
@@ -638,6 +651,181 @@ class GaThermostatCard extends HTMLElement {
       `<span>Manuell noch ${r.left} — bis ${r.clock}</span></div>`;
   }
 
+  //: Weekday keys as `weekly_plan` stores them, indexed by `Date.getDay()`
+  //: (0 = Sunday). Written out rather than computed, because a locale-derived
+  //: name would not match the attribute's own English keys.
+  static PLAN_DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday",
+                      "friday", "saturday"];
+
+  /**
+   * The step the plan goes to next: `{to, time}`, or null if it cannot be read.
+   *
+   * Read from the room's OWN `weekly_plan` — THE RESIDENT'S PLAN, which is not
+   * provably the same schedule hmvapp pre-heats from. An earlier version of
+   * this comment claimed the card "cannot name a different step"; it can.
+   * hmvapp takes its step from InfluxDB (`gd_data.radiator_data`'s
+   * `weekly_schedule_<day>`), i.e. the schedule the VALVE reports holding,
+   * and the two agree only if every plan write reached the valve and the
+   * valve's report reached Influx. This fleet has recorded valves that
+   * silently refuse our writes, and a TRVZB holds only six slots a day. So
+   * the row names the step the resident's plan holds, which is the right
+   * thing to show them, and is not a claim about what the engine is doing.
+   * Nothing is fetched and no endpoint
+   * is called — an earlier attempt at this message was built on
+   * `POST /api/ga_heating/schedule/preview`, which was never committed to any
+   * ga-heating ref and so never shipped; the plan was on the entity the whole
+   * time.
+   *
+   * Rolls over midnight: with no later step today, the next one is tomorrow's
+   * first. Returns null rather than guessing when the plan is missing or
+   * malformed, so a room with no plan says "wird vorgeheizt" and no more.
+   */
+  _nextStep(s) {
+    const plan = s.attributes && s.attributes.weekly_plan;
+    if (!plan || typeof plan !== "object") return null;
+    const now = new Date();
+    const mins = now.getHours() * 60 + now.getMinutes();
+    // `Number.isFinite(Number(e.temp))` is not enough on its own: `Number(null)`
+    // and `Number("")` are both 0, which is finite, so a slot with no
+    // temperature became a step towards 0.0 - and the climb guard below then
+    // swallowed the row, staying silent through a pre-heat that WAS running.
+    const valid = (e) => e && typeof e.time === "string"
+      && /^\d{1,2}:\d{2}$/.test(e.time)
+      && e.temp !== null && e.temp !== "" && typeof e.temp !== "boolean"
+      && Number.isFinite(Number(e.temp));
+    const at = (e) => {
+      const [h, m] = e.time.split(":");
+      return Number(h) * 60 + Number(m);
+    };
+    for (let ahead = 0; ahead < 8; ahead++) {
+      const d = GaThermostatCard.PLAN_DAYS[(now.getDay() + ahead) % 7];
+      // A DAY THAT IS NOT A LIST. `plan[d] || []` was not a guard: an
+      // object, a string or a number is truthy and has no `.filter`, so it
+      // threw - and this runs inside `_modeRow`, so the throw took the
+      // WHOLE room card down, not just this row. The docstring above
+      // claimed malformed plans returned null; it did not, and that claim
+      // is now true.
+      const day = Array.isArray(plan[d]) ? plan[d] : [];
+      const steps = day.filter(valid).sort((a, b) => at(a) - at(b));
+      for (const step of steps) {
+        if (ahead > 0 || at(step) > mins) {
+          return { to: Number(step.temp), time: step.time };
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * "It is being pre-heated", said because the room says so — not inferred.
+   *
+   * WHY THIS ROW EXISTS. Pre-heating is the one thing the heating does that a
+   * resident cannot see and cannot explain: the radiator runs while the card
+   * shows a target BELOW the room's temperature, because hmvapp opens the valve
+   * by writing a negative calibration so the head feels a colder room than it
+   * is in. On K55 on 2026-12-22 that read: target 18.0, room 20.9, calibration
+   * −7.4, valve reporting `heating`. Without a word for it, the honest
+   * questions are "why is it hot" and "why does the dial say 18".
+   *
+   * READ, NOT GUESSED, and that distinction is the whole design. ga_heating
+   * republishes `calibration[valve].reason` every minute from what hmvapp
+   * actually wrote (`decision_publisher.REASONS` — manual, ai, preheat,
+   * solar_thu, sensor_offline, hold), and it CLEARS to null when the pre-heat
+   * ends. It does NOT clear promptly, and an earlier version of this comment
+   * said it could never get stuck — on the strength of having watched it go
+   * null -> preheat, and never once the other way. On K55 at 14:00 the
+   * engine moved to `heating` for the step it had just reached while the
+   * published reason still read `preheat`, by which time the NEXT step was
+   * an 18:00 setback; this row duly announced a pre-heat towards 17.0 °C in
+   * a room sitting on 21.1.
+   *
+   * So `reason` means "a pre-heat was the last thing decided", not "one is
+   * running now", and it is not sufficient on its own. The climb test in
+   * `_preheatRow` is the second, independent reason to believe it.
+   *
+   * IT DOES NOT PROMISE ARRIVAL, and says "ab" rather than "um" for that
+   * reason: it names when the step BEGINS, never that the room will be there.
+   * This room has no measured heat-up rate at all (`arrivals: 0,
+   * non_arrivals: 2`), so the lead time behind it is hmvapp's
+   * `DEFAULT_HEATING_RATE` of 0.5 h/K — and on the only flats with data
+   * (apt-2, 230 sessions) the real figure is 2.24 h/K, so that default is
+   * about 4.5x optimistic: >1 h late on 61% of pre-heats. An earlier version
+   * of this comment said "measured reality is nearer 2.2" without naming the
+   * flat, the n or the quantity, which is how a p75 arrival DURATION got
+   * quoted as a rate elsewhere in this project. A row reading "rechtzeitig"
+   * would be the card vouching for a number it has no part in.
+   */
+  _preheatRow(s) {
+    try {
+      return this._preheatRowOrThrow(s);
+    } catch (e) {
+      // THIS ROW IS NOT WORTH A CARD. It renders inside `_modeRow`, which
+      // is concatenated straight into the template, and this file has no
+      // other try/catch - so anything thrown here used to blank the room
+      // card: mode buttons, temperature, the lot. A resident looking at an
+      // unexplained warm radiator is exactly who was about to lose it.
+      console.error("ga-thermostat-card: pre-heat row failed", e);
+      return "";
+    }
+  }
+
+  _preheatRowOrThrow(s) {
+    const cal = (s.attributes && s.attributes.calibration) || {};
+    // `reason` IS A LATCH, NOT A STATE. It was first read as lagging the engine
+    // by one cycle; it is worse than that. ga_heating writes the record only
+    // when a calibration write actually GOES THROUGH: on the no-write paths -
+    // the offset is already inside the 0.3 K deadband, the 10-minute rate limit
+    // refuses, or the +/-12.6 rail means the request equals the held value - it
+    // returns early and pops only `due`. Nothing clears `reason`, there is no
+    // TTL, and the record is not persisted.
+    //
+    // So a pre-heat that ended at 06:00 leaves `reason: "preheat"` sitting
+    // there, and at 09:30 the next step (17:00 -> 21.0) is a genuine CLIMB: the
+    // climb guard below passes and the row announced a pre-heat SEVEN AND A
+    // HALF HOURS EARLY over a cold radiator, in the heat colour, with a tooltip
+    // explaining why the radiator is warm. The climb test silences the one
+    // setback shape that was observed; it does not make `reason` mean "now".
+    //
+    // `written_at` is the evidence, published beside it and until now unused.
+    // THE COST OF THIS GATE, stated plainly: on the saturation rail a real
+    // pre-heat writes nothing, so its timestamp goes stale and the row
+    // disappears mid-pre-heat. That is the right way to be wrong - on the rail
+    // the valve regulates its own head and delivers nothing to the room, so a
+    // confident row would be the worse error.
+    const fresh = (c) => {
+      if (!c || c.reason !== "preheat" || !c.written_at) return false;
+      const at = Date.parse(c.written_at);
+      return Number.isFinite(at) && Date.now() - at <= PREHEAT_FRESH_MS;
+    };
+    const preheating = Object.keys(cal).some((v) => fresh(cal[v]));
+    if (!preheating) return "";
+    const next = this._nextStep(s);
+    // IT MUST BE A CLIMB. `reason` LAGS the engine: on K55 at 14:00 hmvapp
+    // moved to `heating` for the step it had just reached, while the published
+    // calibration still read `preheat` for a cycle. By then the NEXT step was
+    // the 18:00 SETBACK, and this row announced "wird vorgeheizt für 17.0 °C"
+    // at a room sitting on 21.1 - pre-heating towards a colder number, which
+    // is not a thing. Naming the next step is only honest when there is
+    // something to warm up TO, so a step at or below the room's temperature
+    // produces no row at all rather than a smaller lie.
+    const room = Number(s.attributes.current_temperature);
+    if (next && Number.isFinite(room) && next.to <= room) return "";
+    const what = next
+      // "ab", NOT "um". A temperature paired with a clock time reads as a
+      // promise to arrive, and the fleet's own data says it usually will
+      // not: apt-2 measured 2.24 h/degC over 230 sessions against hmvapp's
+      // 0.5 h/degC default, i.e. >1 h late on 61% of pre-heats, and HTWG
+      // rooms arrive 3-5 K short. The row may say when the step BEGINS; it
+      // may not say the room will be there.
+      ? `Wird vorgeheizt für ${next.to.toFixed(1)} °C ab ${esc(next.time)}`
+      : "Wird vorgeheizt";
+    return `<div class="manualrow preheat" title="Das Ventil wird jetzt schon `
+      + `geöffnet, damit der Raum früher mit dem Aufheizen beginnt. Deshalb `
+      + `heizt der Heizkörper, obwohl das Ziel noch niedriger steht.">`
+      + `<ha-icon icon="mdi:thermometer-chevron-up"></ha-icon>`
+      + `<span>${what}</span></div>`;
+  }
+
   _modeRow(s) {
     const modes = s.attributes.hvac_modes || [];
     return `<div class="modes">` + MODE_LABELS
@@ -645,7 +833,8 @@ class GaThermostatCard extends HTMLElement {
       .map(([m, label, icon]) =>
         `<button class="m ${s.state === m ? "on" : ""} ${m === "heat" || m === "off" ? m : ""}" data-mode="${m}">` +
         `<ha-icon icon="${icon}"></ha-icon>${label}</button>`)
-      .join("") + `</div>` + this._manualRow(s) + this._boostRow(s);
+      .join("") + `</div>` + (this._manualRow(s) || this._preheatRow(s))
+      + this._boostRow(s);
   }
 
   /**
