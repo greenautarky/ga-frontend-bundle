@@ -19,8 +19,8 @@ jobs:
     # supports and lift it when the pinned version does support the new one.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       # tests/test_rendered_output.py EXECUTES the shipped first-party JS
@@ -28,7 +28,7 @@ jobs:
       # produce instead of on what their source says. Declared here rather than
       # relied on as a runner accident: the tests FAIL when node is missing —
       # they must never turn into a silent skip.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
       - run: node --version
@@ -55,8 +55,8 @@ jobs:
     name: supply-chain re-download verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install PyYAML
