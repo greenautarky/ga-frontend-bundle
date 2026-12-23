@@ -94,7 +94,13 @@ const SCENARIOS = [
             .map((d) => [d, [{ time: PROBE, temp: PROBE }]])),
       },
     },
-    attrs: [["ha-card", "header"], ["input.t", "value"], ["input.v", "value"]],
+    // The time field is a <select> of the 48 legal times, so a PROBE time
+    // cannot be echoed into it: it is refused, not escaped. What is read
+    // back is therefore the SELECTED option (none, for a probe) plus the
+    // field itself, so deleting the field cannot pass as "nothing echoed".
+    attrs: [["ha-card", "header"], ["select.t", "data-f"],
+            ["select.t option[selected]", "value"], ["select.v", "data-f"],
+            ["select.v option[selected]", "value"]],
   },
   {
     name: "heating_actions",

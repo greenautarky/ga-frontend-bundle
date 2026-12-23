@@ -285,6 +285,118 @@ function reachability(list, i, hoursPerDegree) {
              * SNAP_MINUTES), need };
 }
 
+/** The step between two offerable temperatures, in degrees. */
+const TEMP_STEP = 0.5;
+
+/**
+ * The temperatures this slot may hold, as <option>s, with `current` selected.
+ *
+ * WHY A LIST AND NOT `step="0.5"` ON A NUMBER INPUT. Same reason as the time
+ * field above: `step` is advice to a desktop spinner and nothing at all to a
+ * phone, which just opens a keyboard. Typing was the only way to reach 20.5,
+ * the decimal point was two layers into the iOS punctuation keyboard, and
+ * nothing on screen said halves were allowed or where the building's limits
+ * were. An `inputmode="decimal"` hint was tried first and is superseded by
+ * this: a list shows the step AND the range without a word of explanation.
+ *
+ * BOUNDED PER ROW, not per day. `boundsAt` narrows the range inside a
+ * Nachtabsenkung window, so a 23:00 row offers less than a 13:00 one and the
+ * card cannot propose a temperature the save would then clamp — the resident
+ * sees the number that will be stored, which is the rule `_set` already
+ * follows.
+ *
+ * A value already stored OUTSIDE the range, or off the half degree, is offered
+ * as it stands. Dropping it would silently rewrite a plan because the editor
+ * was opened; it moves only when the resident picks another.
+ */
+function tempOptions(current, b) {
+  const lo = Number(b && b.min), hi = Number(b && b.max);
+  const now = Number(current);
+  const has = Number.isFinite(now);
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi < lo) {
+    // No usable range: show the truth and nothing invented.
+    return has
+      ? `<option value="${now}" selected>${esc(degrees(now))}</option>` : "";
+  }
+  // A CEILING THE SERVER CANNOT RAISE. `lo` and `hi` come from the building's
+  // limits over the API, and the only other guards are `isFinite` and `hi >= lo`
+  // - so a corrupt `max` (1e9) would spin this loop for billions of iterations
+  // and freeze the tab the resident is holding. Nothing a heating plan can
+  // legitimately hold lies outside TMIN..TMAX, so that is the bound.
+  // INWARD, not nearest. `Math.round(v * 2) / 2` on a limit that is not on
+  // the half-degree grid snaps the ends OUTWARD: a floor of 16.1 offered
+  // 16.0, below the owner's own minimum, which the save then clamps or drops.
+  // Ceil the floor and floor the ceiling, so every option offered is inside
+  // the range it claims to span.
+  const first = Math.ceil(lo * 2) / 2;
+  const top = Math.floor(Math.min(hi, TMAX) * 2) / 2;
+  const out = [];
+  let onGrid = false;
+  for (let v = first; v <= top + 1e-9; v += TEMP_STEP) {
+    const r = Math.round(v * 2) / 2;
+    const sel = has && Math.abs(r - now) < 1e-9;
+    if (sel) onGrid = true;
+    out.push(`<option value="${r}"${sel ? " selected" : ""}>`
+      + `${esc(degrees(r))}</option>`);
+  }
+  if (has && !onGrid) {
+    // IN ORDER, not at an end. An in-range off-grid value (20.3 between 20.0
+    // and 20.5) was appended after the maximum, so the wheel showed it below
+    // 30.0 - a resident scrolling for their own value would not find it where
+    // it belongs. Insert it at its own position; only a value outside the
+    // range lands at an end, which is where it does belong.
+    const opt = `<option value="${now}" selected>${esc(degrees(now))}</option>`;
+    const at = out.findIndex((o) => {
+      const m = /value="([-0-9.]+)"/.exec(o);
+      return m && Number(m[1]) > now;
+    });
+    if (at < 0) out.push(opt); else out.splice(at, 0, opt);
+  }
+  return out.join("");
+}
+
+/**
+ * The 48 legal times, as <option>s, with `current` selected.
+ *
+ * WHY A SELECT AND NOT `step` ON A TIME INPUT. `step="1800"` is honoured by
+ * desktop browsers and IGNORED by the iOS wheel, which offers every minute.
+ * The resident spins to 14:17, presses save, and `snapTime` moves it to 14:30
+ * afterwards - so the picker shows one time, the plan stores another, and the
+ * correction reads as the card losing the edit rather than enforcing a grid
+ * (seen on a phone against K55, 2026-12-22). A <select> closes that gap by
+ * construction: the wheel is BUILT from these options, so every time it can
+ * show is a time the plan can hold, and nothing needs correcting after the
+ * fact. `snapTime` stays in `_set` as a guard for values that arrive from
+ * anywhere else, but it no longer has a resident's edit to overrule.
+ *
+ * The temperature beside it is a list for the same reason — see
+ * `tempOptions`, which also carries the building's limits.
+ *
+ * An off-grid time ALREADY in the plan is offered as it stands, not snapped on
+ * sight. Rewriting it here would change a resident's plan because they merely
+ * opened the editor; it moves only when they choose a different time.
+ */
+function timeOptions(current) {
+  const raw = String(current == null ? "" : current);
+  const m = /^(\d{1,2}):(\d{2})$/.exec(raw);
+  const now = m ? `${m[1].padStart(2, "0")}:${m[2]}` : null;
+  const out = [];
+  let onGrid = false;
+  for (let mins = 0; mins < 1440; mins += SNAP_MINUTES) {
+    const v = minToHhmm(mins);
+    const sel = v === now;
+    if (sel) onGrid = true;
+    out.push(`<option value="${v}"${sel ? " selected" : ""}>${v}</option>`);
+  }
+  if (now && !onGrid) {
+    // `now` can only be digits and a colon (the regex above anchors both
+    // ends), but it still goes through esc(): the safety then reads from
+    // THIS line instead of from a regex twenty lines up.
+    out.unshift(`<option value="${esc(now)}" selected>${esc(now)}</option>`);
+  }
+  return out.join("");
+}
+
 /**
  * `slots` grown to exactly SLOTS_PER_DAY, or returned untouched when it already
  * has that many or MORE.
@@ -749,6 +861,17 @@ class GaHeatingCard extends HTMLElement {
       const t = snapTime(value);
       if (t === null) return;  // not a time: leave the plan as it was
       s.time = t;
+      // AND RE-CLAMP THE TEMPERATURE, because the bounds belong to the TIME.
+      // Without this, moving a 22.0 row to 23:00 under a Nachtabsenkung
+      // capped at 18 left `s.temp` at 22.0; `tempOptions` then re-offered it
+      // as the selected out-of-range option beside "max 18°", the resident
+      // pressed save, and the component stored 18.0. That is the "card loses
+      // the edit" complaint this change exists to end, reappearing in a new
+      // place - the one the change itself opened.
+      const nb = boundsAt(t, this._limits, this._windows);
+      if (Number.isFinite(Number(s.temp))) {
+        s.temp = Math.min(nb.max, Math.max(nb.min, Number(s.temp)));
+      }
     }
     else {
       // Clamped to the bounds for THIS slot's time, not the day's: a 23:00 row
@@ -872,12 +995,13 @@ class GaHeatingCard extends HTMLElement {
         ga-heating-card .slots { padding-top:14px; }
         ga-heating-card .slot { display:flex; gap:6px; align-items:center; margin:6px 0;
           flex-wrap:wrap; }
-        ga-heating-card .slot input[type=time] { flex:0 0 96px; }
-        ga-heating-card .slot input[type=number] { flex:0 0 68px; }
+        ga-heating-card .slot select.t { flex:0 0 96px; }
+        ga-heating-card .slot select.v { flex:0 0 76px; }
         ga-heating-card .slot .unit { opacity:.6; font-size:.9em; }
         /* An edited row, and what it still is on the thermostat. The accent is
            the one the theme already uses for "you changed this" (--ga-heat). */
-        ga-heating-card .slot input.changed { border-color: var(--ga-heat,#ff8a3d);
+        ga-heating-card .slot input.changed,
+        ga-heating-card .slot select.changed { border-color: var(--ga-heat,#ff8a3d);
           box-shadow: inset 0 0 0 1px var(--ga-heat,#ff8a3d); }
         /* The reachability note. It wraps onto its own line on a phone rather
            than squeezing the two inputs, which are what a resident presses. */
@@ -913,7 +1037,9 @@ class GaHeatingCard extends HTMLElement {
         ga-heating-card .pending.on { display:block; }
         ga-heating-card .day.edited { box-shadow: inset 0 0 0 2px var(--ga-heat,#ff8a3d); }
         ga-heating-card .removed { font-size:.85em; opacity:.7; margin-top:4px; }
-        ga-heating-card input { font-family:inherit; font-size:1em; padding:6px 6px; border-radius:8px;
+        ga-heating-card .slot select { appearance:none; -webkit-appearance:none; }
+        ga-heating-card input,
+        ga-heating-card .slot select { font-family:inherit; font-size:1em; padding:6px 6px; border-radius:8px;
           box-sizing:border-box; width:100%;
           border:1px solid var(--divider-color,#e0e0e0); background: var(--card-background-color,#fff);
           color: var(--primary-text-color,#212121); }
@@ -1037,8 +1163,8 @@ class GaHeatingCard extends HTMLElement {
             : parts.length ? `<span class="was">jetzt ${parts.join(" · ")}</span>` : "";
           return `
           <div class="slot${d.added || parts.length ? " edited" : ""}">
-            <input type="time" step="${SNAP_MINUTES * 60}" class="t${mark("time")}" value="${esc(s.time)}" data-i="${i}" data-f="time">
-            <input type="number" class="v${mark("temp")}" min="${b.min}" max="${b.max}" step="0.5" value="${esc(s.temp)}" data-i="${i}" data-f="temp"${b.window ? ` title="${esc(b.min)}–${esc(b.max)} °C zwischen ${esc(b.window.from)} und ${esc(b.window.to)}"` : ""}>
+            <select class="t${mark("time")}" data-i="${i}" data-f="time">${timeOptions(s.time)}</select>
+            <select class="v${mark("temp")}" data-i="${i}" data-f="temp"${b.window ? ` title="${esc(b.min)}–${esc(b.max)} °C zwischen ${esc(b.window.from)} und ${esc(b.window.to)}"` : ""}>${tempOptions(s.temp, b)}</select>
             <span class="unit">°C</span>${was}${b.window ? `<span class="capped">max ${esc(degrees(b.max))}°</span>` : ""}${reachHtml(list, i, rate, samples)}
           </div>`;
         }).join("")
@@ -1053,7 +1179,7 @@ class GaHeatingCard extends HTMLElement {
         ` beim Speichern entfernt.</div>`);
     }
 
-    slots.querySelectorAll("input").forEach((el) => {
+    slots.querySelectorAll("input, select").forEach((el) => {
       el.addEventListener("change", () => this._set(+el.dataset.i, el.dataset.f, el.value));
     });
 
